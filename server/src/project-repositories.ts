@@ -125,15 +125,41 @@ export class ProjectRepositories {
     }
   }
 
+  /** A checkout of the default branch that all threads share for reading. Each call brings it up to date. */
+  reference(projectId: string, remote: string): Promise<string> {
+    return this.serial(projectId, remote, async (path) => {
+      const { root, fresh } = await this.clone(path, remote), commit = await this.latest(root, fresh), tree = join(path, "reference");
+      if (await directory(tree)) {
+        try {
+          if (await exists(join(gitDirectories(tree).own, "index"))) {
+            const head = await gitAsync(["rev-parse", "HEAD"], { root: tree });
+            const changes = await gitAsync(["--no-optional-locks", ...HOOKS_OFF, "status", "--porcelain"], { root: tree }, options);
+            if (!head.status && head.stdout.toString().trim() === commit && !changes.status && !changes.stdout.length) return tree;
+          }
+        } catch { /* Interrupted while it was made, or changed beyond what Git reports. It is made again. */ }
+        await rm(tree, { recursive: true });
+      }
+      await mkdir(tree, { mode: 0o700 });
+      // Git still knows the directory removed above, and keeps it locked if adding it was interrupted. Only a second --force replaces that.
+      const added = await gitAsync(["worktree", "add", "--no-checkout", "--detach", "--force", "--force", tree, commit], { root, may: ["store", "worktrees"], writes: [tree] }, options);
+      if (added.status) throw unavailable("Could not create the reference checkout");
+      await this.writeFiles(tree);
+      return tree;
+    });
+  }
+
   /** `previous`: earlier sessions of the thread, newest first. Their checkout is used if the thread has none of its own. */
   checkout(projectId: string, remote: string, task?: string, check = false, name?: string, previous: string[] = []): Promise<string> {
-    const project = join(this.root, projectId);
+    return this.serial(projectId, remote, (path) => this.prepare(path, remote, task ?? randomUUID(), check, name ?? "", task === undefined, previous));
+  }
+
+  private serial(projectId: string, remote: string, run: (path: string) => Promise<string>): Promise<string> {
     const path = this.path(projectId, remote);
     const prepare = async () => {
       await ensure(this.root);
-      await ensure(project);
+      await ensure(join(this.root, projectId));
       await ensure(path);
-      return this.prepare(await realpath(path), remote, task ?? randomUUID(), check, name ?? "", task === undefined, previous);
+      return run(await realpath(path));
     };
     const current = this.preparing.get(path);
     const next = (current ? current.then(prepare, prepare) : prepare()).catch((error: unknown) => {
@@ -145,7 +171,7 @@ export class ProjectRepositories {
     return next.finally(() => { if (this.preparing.get(path) === next) this.preparing.delete(path); });
   }
 
-  private async prepare(path: string, remote: string, id: string, check: boolean, name: string, user: boolean, previous: string[]): Promise<string> {
+  private async clone(path: string, remote: string): Promise<{ root: string; fresh: boolean }> {
     const root = join(path, "clone");
     const fresh = !await directory(root);
     if (fresh) {
@@ -161,6 +187,24 @@ export class ProjectRepositories {
     }
     const origin = await gitAsync(["config", "--local", "--get-all", "remote.origin.url"], { root });
     if (origin.status || origin.stdout.toString() !== remote + "\n") throw unavailable("The managed clone's origin has changed");
+    return { root, fresh };
+  }
+
+  /** The newest commit of the remote's default branch. */
+  private async latest(root: string, fresh: boolean): Promise<string> {
+    if (!fresh) {
+      try {
+        await exec("git", [...HOOKS_OFF, "fetch", "--no-recurse-submodules", "--prune", "origin", "HEAD", "+refs/heads/*:refs/remotes/origin/*"],
+          { ...options, cwd: root, env: { ...network, ...assertOwnSettings(root) } });
+      } catch { throw unavailable("Could not refresh the managed clone. Check Git access on this host."); }
+    }
+    const commit = await gitAsync(["rev-parse", "--verify", `${fresh ? "HEAD" : "FETCH_HEAD"}^{commit}`], { root });
+    if (commit.status) throw unavailable("The repository needs a default branch with at least one commit");
+    return commit.stdout.toString().trim();
+  }
+
+  private async prepare(path: string, remote: string, id: string, check: boolean, name: string, user: boolean, previous: string[]): Promise<string> {
+    const { root, fresh } = await this.clone(path, remote);
     // Checks already create their own worktree at the published commit.
     if (check) return root;
     const made = await this.branchOf(path, id), branch = made ?? threadBranchName(name, id), tree = join(path, branch), receipt = `${tree}.json`;
@@ -189,21 +233,13 @@ export class ProjectRepositories {
       }
       return tree;
     }
-    if (!fresh) {
-      try {
-        await exec("git", [...HOOKS_OFF, "fetch", "--no-recurse-submodules", "--prune", "origin", "HEAD", "+refs/heads/*:refs/remotes/origin/*"],
-          { ...options, cwd: root, env: { ...network, ...assertOwnSettings(root) } });
-      } catch { throw unavailable("Could not refresh the managed clone. Check Git access on this host."); }
-    }
-    const start = fresh ? "HEAD" : "FETCH_HEAD";
-    const commit = await gitAsync(["rev-parse", "--verify", `${start}^{commit}`], { root });
-    if (commit.status) throw unavailable("The repository needs a default branch with at least one commit");
+    const commit = await this.latest(root, fresh);
     // Do not track the default branch: workspace integration commits only to the local task branch.
     if (!saved) await replacePrivateJson(receipt, { id, user }, 256);
     await mkdir(tree, { mode: 0o700 });
     // Only an earlier attempt for this ID can have made the branch already.
     const branchExists = saved && !(await gitAsync(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { root })).status;
-    const added = await gitAsync(["worktree", "add", "--no-checkout", ...branchExists ? [tree, branch] : ["--no-track", "-b", branch, tree, commit.stdout.toString().trim()]],
+    const added = await gitAsync(["worktree", "add", "--no-checkout", ...branchExists ? [tree, branch] : ["--no-track", "-b", branch, tree, commit]],
       { root, may: ["refs", "worktrees"], writes: [tree] }, options);
     if (added.status) {
       await rmdir(tree).catch(() => { /* Never remove a worktree that may already be registered. */ });

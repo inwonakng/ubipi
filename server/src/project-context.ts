@@ -1,5 +1,5 @@
 import type { ProjectRunContext } from "../../pi/extensions/shared/project-tools.mjs";
-import { projectSection, unavailableSection } from "./project-section.js";
+import { otherProjects, projectSection, unavailableSection } from "./project-section.js";
 import type { Project, ProjectStore } from "./project-store.js";
 import type { CatalogThread } from "./thread-catalog.js";
 import { CommandError } from "./thread-commands.js";
@@ -31,8 +31,8 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
 }): Promise<ProjectRunContext> {
   const canPublish = canPublishBranch(caller);
   const thread = caller.parentThreadId ? parent : caller;
-  if (!thread?.projectId) return { canPublish };
-  const { projectId } = thread, memory = projects.memoryDirectory(projectId);
+  if (!thread) return { canPublish };
+  const { projectId } = thread;
   // A broken or slow project should not hold up the run, and Stop ends the wait.
   let giveUp!: () => void;
   const late = new Promise<never>((_resolve, reject) => { giveUp = () => reject(new Error("it could not be read in time")); });
@@ -40,10 +40,17 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
   stopSignal.addEventListener("abort", giveUp, { once: true });
   try {
     if (stopSignal.aborted) giveUp();
+    if (!projectId) {
+      const section = otherProjects(await Promise.race([late, projects.readAll()]));
+      return { canPublish, ...(section ? { section } : {}) };
+    }
+    const memory = projects.memoryDirectory(projectId);
     const project = await Promise.race([late, projects.read(projectId)]);
-    return { canPublish, ...(caller.role === "coordinator" && { coordinatorMerge: project.merge }), hasRepos: canPublish && project.repos.length > 0, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
+    const all = await Promise.race([late, projects.readAll()]).catch(() => []); // Their names are only a convenience.
+    return { canPublish, ...(caller.role === "coordinator" && { coordinatorMerge: project.merge }), hasRepos: canPublish && project.repos.length > 0, memory, section: projectSection(project, otherProjects(all, projectId), { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
   } catch (error) {
-    return { canPublish, memory, section: unavailableSection(error instanceof Error ? error.message : String(error)) };
+    if (!projectId) return { canPublish };
+    return { canPublish, memory: projects.memoryDirectory(projectId), section: unavailableSection(error instanceof Error ? error.message : String(error)) };
   } finally {
     clearTimeout(timer);
     stopSignal.removeEventListener("abort", giveUp);

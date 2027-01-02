@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { PROJECT_MESSAGE, PROJECT_PENDING } from "../../pi/extensions/shared/team.mjs";
 import { assistantText } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
-import { type CommandReceipt, type StoredCommand } from "./thread-commands.js";
+import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-commands.js";
 import { type AcceptedQueueItem } from "./thread-queue.js";
 import type { ThreadFailure } from "./thread-diagnostics.js";
 
@@ -239,6 +239,112 @@ export async function searchSession(root: string, thread: CatalogThread, end: nu
     }
     return matches;
   } finally { await file.close(); }
+}
+
+/** `project`: written by a coordinator or reported to one. */
+export type DialogueMessage = { id: string; role: "user" | "assistant" | "project"; time: string; text: string;
+  /** On a branch that the thread no longer follows. */
+  left?: true };
+/** `earlier` and `later`: there is more on that side of the page. */
+export type DialoguePage = { messages: DialogueMessage[]; earlier: boolean; later: boolean };
+
+/** What was said, without tool calls and their output. */
+function dialogueMessage(entry: Record<string, unknown>): DialogueMessage | undefined {
+  const message = entry.type === "message" ? entry.message : entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE ? { role: "project", content: entry.content } : undefined;
+  if (!object(message) || typeof entry.id !== "string" || message.role !== "user" && message.role !== "assistant" && message.role !== "project") return;
+  const text = typeof message.content === "string" ? message.content : assistantText(message.content);
+  return text ? { id: entry.id, role: message.role, time: String(entry.timestamp), text } : undefined;
+}
+
+/** Unlike `readLines`, which also splits at U+2028 and U+2029. JSON leaves both unescaped in text. */
+async function* jsonLines(file: FileHandle): AsyncGenerator<string> {
+  let rest = "";
+  for await (const chunk of file.createReadStream({ encoding: "utf8", autoClose: false }) as AsyncIterable<string>) {
+    const lines = chunk.split("\n");
+    lines[0] = rest + lines[0];
+    rest = lines.pop()!;
+    yield* lines;
+  }
+  if (rest) yield rest;
+}
+
+const DIALOGUE_HITS = 3;
+
+/** The messages that contain all words, in any branch of the thread. Excerpts of the latest ones are returned. */
+export async function searchDialogue(root: string, thread: CatalogThread, words: string[]): Promise<{ matches: number; messages: DialogueMessage[] }> {
+  const { file } = await openManagedFile(root, thread);
+  try {
+    const messages: DialogueMessage[] = [], longest = words.reduce((left, right) => right.length > left.length ? right : left);
+    let matches = 0;
+    for await (const line of jsonLines(file)) {
+      // Most of a file is tool output and other records, which are not worth parsing.
+      if (/^\{"type":"(?!message"|custom_message")/.test(line) || line.slice(0, 400).includes('"role":"toolResult"')) continue;
+      let entry: unknown;
+      try { entry = JSON.parse(line); } catch { continue; }
+      const message = object(entry) ? dialogueMessage(entry) : undefined;
+      if (!message) continue;
+      const text = message.text.toLowerCase();
+      if (!words.every((word) => text.includes(word))) continue;
+      matches++;
+      const at = text.indexOf(longest), start = Math.max(at - 150, 0), end = at + 350;
+      messages.push({ ...message, text: `${start ? "…" : ""}${message.text.slice(start, end)}${end < message.text.length ? "…" : ""}` });
+      if (messages.length > DIALOGUE_HITS) messages.shift();
+    }
+    return { matches, messages };
+  } finally { await file.close(); }
+}
+
+const PAGE_BYTES = 32 * 1024;
+const MESSAGE_BYTES = 4 * 1024;
+const ANCHOR_BYTES = 16 * 1024;
+
+/** The conversation around one message, or its end, in the order it was held. That includes what the user went back from:
+ * a reason is often only found there. */
+export async function readDialogue(root: string, thread: CatalogThread, around?: string): Promise<DialoguePage> {
+  const { file } = await openManagedFile(root, thread);
+  const parents = new Map<string, unknown>(), dialogue: DialogueMessage[] = [];
+  let current: unknown;
+  try {
+    for await (const line of jsonLines(file)) {
+      let entry: unknown;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!object(entry) || entry.type === "session" || typeof entry.id !== "string") continue;
+      parents.set(current = entry.id, entry.parentId);
+      const message = dialogueMessage(entry);
+      if (message) dialogue.push(message);
+    }
+  } finally { await file.close(); }
+  const kept = new Set<unknown>();
+  for (; parents.has(current as string) && !kept.has(current); current = parents.get(current as string)) kept.add(current);
+  for (const message of dialogue) if (!kept.has(message.id)) message.left = true;
+  if (around !== undefined && !dialogue.some(({ id }) => id === around)) throw new CommandError("resource_unavailable", "The thread has no message with this ID");
+  if (!dialogue.length) return { messages: [], earlier: false, later: false };
+  const anchor = around === undefined ? dialogue.length - 1 : dialogue.findIndex(({ id }) => id === around);
+  let first = anchor, last = anchor - 1, bytes = 0;
+  const messages: DialogueMessage[] = [];
+  const add = (index: number): boolean => {
+    const message = dialogue[index];
+    if (!message) return false;
+    const text = excerpt(message.text, index === anchor ? ANCHOR_BYTES : MESSAGE_BYTES);
+    const size = Buffer.byteLength(text);
+    if (bytes + size > PAGE_BYTES) return false;
+    bytes += size;
+    if (index > last) { messages.push({ ...message, text }); last = index; } else { messages.unshift({ ...message, text }); first = index; }
+    return true;
+  };
+  add(anchor);
+  // Grow in both directions, so that a long side does not crowd out the other.
+  for (let before = true, after = true; before || after;) {
+    if (before) before = add(first - 1);
+    if (after) after = add(last + 1);
+  }
+  return { messages, earlier: first > 0, later: last < dialogue.length - 1 };
+}
+
+function excerpt(text: string, limit: number): string {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= limit) return text;
+  return `${new TextDecoder().decode(bytes.subarray(0, limit), { stream: true })}\n[Trimmed: the first ${limit / 1024} KiB of ${bytes.length} bytes]`;
 }
 
 type HistoryReply = { text: string; finished: boolean };

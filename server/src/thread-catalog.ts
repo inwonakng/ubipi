@@ -12,7 +12,7 @@ import { CommandError, serverRestarted, type CommandReceipt, type StoredCommand 
 import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
 import { validEffectiveTitle } from "./thread-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, searchSession, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
+  readDialogue, readManagedMetadata, searchDialogue, searchSession, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
 import { Schedules, type ScheduleRow } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
@@ -304,6 +304,13 @@ export class ThreadCatalog {
       });
     });
   }
+
+  /** Every conversation of the user on this host, most recently used first. */
+  conversations(): CatalogThread[] { return this.listThreads(false).filter(({ parentThreadId, provisional }) => !parentThreadId && !provisional); }
+
+  searchDialogue(thread: CatalogThread, words: string[]): ReturnType<typeof searchDialogue> { return searchDialogue(this.root, thread, words); }
+
+  readDialogue(thread: CatalogThread, around?: string): ReturnType<typeof readDialogue> { return readDialogue(this.root, thread, around); }
 
   /** The threads of all projects on this host, without archived ones. */
   projectThreads(): CatalogThread[] {

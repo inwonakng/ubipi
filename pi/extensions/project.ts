@@ -5,6 +5,7 @@ import { loadSessionSetting } from "./shared/session-settings";
 import { getInteractionMode } from "./shared/interaction-mode";
 import { requestPermission } from "./shared/permissions";
 import { setProjectRunContext } from "./shared/project-memory";
+import { reads, registerLookupTools, text, trimmed } from "./shared/project-lookup";
 import { registerProjectMerge } from "./shared/project-merge";
 import { callId, projectRequest as request } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
@@ -12,29 +13,15 @@ import { serviceManaged } from "./shared/service-ui";
 import { registerThreadBoard } from "./shared/thread-board";
 import { registerThreadRequestTool } from "./shared/thread-request";
 
-/** Of one report or reply. Reports reach the coordinator in full as messages. */
-const TEXT_BYTES = 8 * 1024;
-const REPORTS = 5;
 const THREADS = 100;
 
 type Thread = { threadId: string; name: string; archived?: true };
-type Details = Thread & { reports: { outcome: string; summary?: true; text: string; time: string }[]; reply?: string };
-
-function trimmed(text: string): string {
-  const bytes = Buffer.from(text);
-  if (bytes.length <= TEXT_BYTES) return text;
-  const start = new TextDecoder().decode(bytes.subarray(0, TEXT_BYTES), { stream: true });
-  return `${start}\n[Trimmed: the first ${TEXT_BYTES / 1024} KiB of ${bytes.length} bytes]`;
-}
-
-const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 1) }], details: undefined });
 const topicId = Type.Optional(Type.Integer({ minimum: 1, description: "Project board topic number" }));
 const threadId = Type.String({ description: "The thread's ID, from thread_start or thread_list" });
 const model = Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() }, { description: "Only if the user asked for a specific model" }));
 const thinking = Type.Optional(Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)),
   { description: "Only if the user asked for a specific level" }));
 const changes = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const reads = { ...changes, readOnlyHint: true };
 
 function registerCoordinatorTools(pi: ExtensionAPI): void {
   registerThreadRequestTool(pi);
@@ -81,18 +68,6 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
       const threads = (await request<Thread[]>(ctx, "thread_list", {}, undefined, signal)).filter((thread) => !!thread.archived === archived);
       const omitted = threads.length - THREADS;
       return text(`${JSON.stringify(threads.slice(0, THREADS), null, 1)}${omitted > 0 ? `\n[Trimmed: ${omitted} more threads]` : ""}`);
-    },
-  });
-  pi.registerTool({
-    name: "thread_read", label: "Read thread", annotations: reads,
-    description: "Read a thread's working board, recent reports and latest reply, for example to recall its results or when the user asks how it is going. Not for waiting: reports arrive as messages.",
-    parameters: Type.Object({ threadId }),
-    async execute(_id, params, signal, _update, ctx) {
-      const { reports, reply, ...thread } = await request<Details>(ctx, "thread_read", params, undefined, signal);
-      const recent = reports.slice(-REPORTS);
-      return text({ ...thread, ...(reports.length > recent.length ? { reportsOmitted: `${reports.length - recent.length} older reports` } : {}),
-        reports: recent.map((report) => ({ ...report, text: trimmed(report.text) })),
-        ...(reply === undefined ? {} : { reply: reply === recent.at(-1)?.text ? "Same as the last report" : trimmed(reply) }) });
     },
   });
   pi.registerTool({
@@ -216,6 +191,7 @@ export default function projectExtension(pi: ExtensionAPI): void {
   if (process.env.UBIPI_SERVICE !== "1") return;
   if (process.env[PROJECT_ROLE] === "coordinator") registerCoordinatorTools(pi);
   else registerThreadBoard(pi);
+  registerLookupTools(pi, process.env[PROJECT_ROLE] === "coordinator");
   if (process.env[PROJECT_PROPOSALS] === "1") registerProposalTools(pi);
   pi.on("session_shutdown", () => setProjectRunContext());
   // Asked for on every run: the project can change, and the session can move to another one.

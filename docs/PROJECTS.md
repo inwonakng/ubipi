@@ -107,6 +107,7 @@ Coordinators cannot be cloned, forked or handed off.
 | `project.thread.configure` | hub | Change an idle thread's model or thinking level, retry its failed turn, or both |
 | `project.thread.read` | hub | A thread's latest reply within its current project membership |
 | `project.thread.stop` | hub | Stop a coordinator-started thread within its current project membership (`project.thread.stop` capability) |
+| `threads.find` / `thread.dialogue` | any host | Search this host's threads, or read one's messages, see [Lookups](#lookups) |
 | `project.thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
 | `project.thread.report` | clients, on the thread's host | Report the unreported part of a thread now |
 
@@ -166,6 +167,23 @@ A coordinator may inspect project threads with thread_list and thread_read. Only
 threads accept assignments and coordinator controls. Setting management via host.organize
 rotates membership to invalidate queued requests. Origin records who created the thread.
 
+## Lookups
+
+Every thread and coordinator, and each subagent whose profile allows the tools, can look up all projects and threads of the network with
+`project_lookup`, `thread_search` and `thread_read`. They belong to one user, so there is no opt-in per
+project. The system prompt lists the names of the other active projects, also for threads without one.
+
+- Projects are read from the host's own copies.
+- Each host searches its own session files, without an index. The calling thread's host asks the other
+  enabled hosts directly (`threads.find` and `thread.dialogue`, both capabilities), not through the hub.
+  The result names each host that did not answer.
+- Messages match if they contain all words of the query. Only what users, agents and coordinators wrote is
+  searched and returned. Subagents' threads, deleted threads and the calling thread are left out.
+- `thread_read` returns messages in the order they were written, and marks those on a branch that the thread left.
+- A repository lookup uses the other project's clone on this host. Its `reference` worktree is shared by
+  all threads. It is recreated when the default branch moves or a file in it was changed, so nothing may be kept there.
+- A project whose `tools` is a plain list has to name the three tools for its threads to get them.
+
 ## Coordinator
 
 Launched with an exact tool allowlist and `--no-mcp`, rebuilt from the stored role at every
@@ -177,7 +195,8 @@ start:
 | `thread_message` | Send a follow-up to a thread |
 | `thread_configure` | Change the model or thinking level of a thread it started, retry its failed turn, or both |
 | `thread_list` | Threads with host, status and branch |
-| `thread_read` | A thread's reports and latest reply |
+| `thread_read` | A project thread's reports and latest reply, or the conversation of any thread, see [Lookups](#lookups) |
+| `thread_search`, `project_lookup` | Find threads and projects, see [Lookups](#lookups) |
 | `thread_request` | Inspect a request that a thread waits on, deny a permission prompt, or put the request to the user |
 | `thread_stop` | Stop a thread that the coordinator started, also while it works if forced |
 | `thread_cancel` | Cancel a start that no host has accepted yet, or dismiss a failed one |
@@ -199,7 +218,7 @@ kept out of `coordinator/`, as they are out of `memory/`. Pi also reads `AGENTS.
 
 ```text
 <service root>/project-workspaces/<project-name>-<short-id>/thread-<short-id>/
-<service root>/repositories/<project-id>/<sha256 of remote>/{clone,<thread-name>-<short-id>}/
+<service root>/repositories/<project-id>/<sha256 of remote>/{clone,reference,<thread-name>-<short-id>}/
 ```
 
 Every thread that starts without a repository gets a directory of its own under

@@ -458,6 +458,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (!identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid thread identity");
             result = await owner.threadBoard(p.threadId, p, remoteAdmission);
             break;
+          case "threads.find":
+            exact(p, ["query", "projectId"]);
+            result = await owner.findThreads(p);
+            break;
+          case "thread.dialogue":
+            exact(p, ["threadId", "around"]);
+            result = await owner.threadDialogue(p) ?? null;
+            break;
           case "host.organize":
             await owner.organize(p, remoteAdmission);
             result = {};

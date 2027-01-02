@@ -178,6 +178,19 @@ export class ProjectStore {
     });
   }
 
+  /** All projects, also on a host that only holds the hub's copies. Unreadable ones are left out. */
+  readAll(): Promise<Project[]> {
+    return this.serial(async () => {
+      const projects: Project[] = [];
+      await this.eachDirectory(async (id) => {
+        if (await readText(join(this.root, id, MIRROR_FILE), MIRROR_FILE, 128).catch(() => INACTIVE) === INACTIVE) return;
+        const content = await this.load(id).catch(() => undefined); // The hub lists it with its error.
+        if (content) projects.push(this.project(id, content));
+      });
+      return projects.sort((left, right) => left.name.localeCompare(right.name));
+    });
+  }
+
   /** From the last scan: the readable projects and what a mirror of each should hold. */
   revisions(): Map<string, { contentRevision: string; archived: boolean }> {
     return new Map([...this.cache].flatMap(([id, entry]) => "error" in entry ? []
