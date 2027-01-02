@@ -130,11 +130,13 @@ export class ProjectRepositories {
     return this.serial(projectId, remote, async (path) => {
       const { root, fresh } = await this.clone(path, remote), commit = await this.latest(root, fresh), tree = join(path, "reference");
       if (await directory(tree)) {
-        if (await exists(join(tree, ".git")) && await exists(join(gitDirectories(tree).own, "index"))) {
-          const head = await gitAsync(["rev-parse", "HEAD"], { root: tree });
-          const changes = await gitAsync(["--no-optional-locks", ...HOOKS_OFF, "status", "--porcelain"], { root: tree }, options);
-          if (!head.status && head.stdout.toString().trim() === commit && !changes.status && !changes.stdout.length) return tree;
-        }
+        try {
+          if (await exists(join(gitDirectories(tree).own, "index"))) {
+            const head = await gitAsync(["rev-parse", "HEAD"], { root: tree });
+            const changes = await gitAsync(["--no-optional-locks", ...HOOKS_OFF, "status", "--porcelain"], { root: tree }, options);
+            if (!head.status && head.stdout.toString().trim() === commit && !changes.status && !changes.stdout.length) return tree;
+          }
+        } catch { /* Interrupted while it was made, or changed beyond what Git reports. It is made again. */ }
         await rm(tree, { recursive: true });
       }
       await mkdir(tree, { mode: 0o700 });
