@@ -21,7 +21,7 @@ import { ProjectThreadStore } from "./project-thread-store.js";
 import type { SummaryRequest } from "./project-thread-summaries.js";
 import { HubStore } from "./hub-store.js";
 import { ProjectHub, type HubProjectFields, type ProjectThread, type StartRequest, type ProjectThreadDetails } from "./project-hub.js";
-import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt, type InitialSettings } from "./host-commands.js";
+import { hostCommand, hostFingerprint, hostOrganization, identifier, type HostReceipt, type InitialSettings } from "./host-commands.js";
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -47,6 +47,7 @@ import { isNative, nativeCommand, readCommand, validRead, type NativeOperation }
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./thread-bundled.js";
 import { bashOperation } from "./thread-bash.js";
 import { requireNetwork } from "./network.js";
+import { askHosts, FOUND_THREADS, localAlias, namesThread, threadQuery, words, type FoundThread, type FoundThreads, type HostAnswer, type ThreadDialogue } from "./thread-lookup.js";
 import { forcedRestart } from "./service-paths.js";
 import { executePeerBash } from "./peer-bash.js";
 import { threadFailure, logThreadFailure, type ThreadFailure } from "./thread-diagnostics.js";
@@ -344,14 +345,7 @@ export class HostOwner {
   private async threadRepository(caller: OwnedThread, name: unknown): Promise<{ path: string }> {
     const { threadId, projectId, name: threadName, repos, repoNames } = await this.projectThread(caller);
     if (typeof name !== "string" || !name.trim()) throw new CommandError("invalid_command", "Name one of the project's repositories");
-    const plain = (remote: string) => remote.replace(/\/+$/, "").replace(/\.git$/, "").replaceAll(":", "/").toLowerCase();
-    const wanted = plain(name.trim());
-    const alias = name.trim().toLowerCase();
-    const matches = repos.includes(name) ? [name] : Object.hasOwn(repoNames, alias) ? [repoNames[alias]] : repos.filter((repo) => `/${plain(repo)}`.endsWith(`/${wanted}`));
-    if (matches.length !== 1) {
-      throw new CommandError("resource_unavailable", `${matches.length ? "Several repositories match" : "No project repository matches"} ${JSON.stringify(name)}. Use one of: ${repos.join(", ") || "(the project has none)"}`);
-    }
-    const remote = matches[0]!;
+    const remote = namedRepository(name, repos, repoNames);
     // A handoff continues the work, so it continues in the checkout of the session before it.
     const previous: string[] = [];
     for (let id = this.catalog.getMetadata(threadId).previousSession; id;) {
@@ -367,6 +361,91 @@ export class HostOwner {
     this.assertOpen();
     if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
     return { bytes: await this.projects.repositories.storage(projectId) };
+  }
+
+  /** This host's threads that the query names or whose messages contain all its words, or simply the latest ones. */
+  async findThreads(input: Record<string, unknown>, exclude?: string): Promise<FoundThreads> {
+    this.assertOpen();
+    const { query, projectId } = threadQuery(input), search = query === undefined ? [] : words(query);
+    const named: FoundThread[] = [], found: FoundThread[] = [];
+    let unreadable = 0;
+    for (const thread of this.catalog.conversations()) {
+      if (thread.id === exclude || projectId !== undefined && thread.projectId !== projectId) continue;
+      const row = this.foundThread(thread), name = row.name?.toLowerCase() ?? "";
+      if (query === undefined) { found.push(row); continue; }
+      if (namesThread(query, thread.id) || search.every((word) => name.includes(word))) row.named = true;
+      // Threads come in the order of their last use, so later ones could only be cut again.
+      else if (found.length > FOUND_THREADS) continue;
+      let hits: Awaited<ReturnType<ThreadCatalog["searchDialogue"]>> = { matches: 0, messages: [] };
+      try { hits = await this.catalog.searchDialogue(thread, search); }
+      catch (error) { if (!object(error) || error.code !== "ENOENT") unreadable++; } // Pi writes the file with the first reply.
+      if (hits.matches) Object.assign(row, hits);
+      if (row.named) named.push(row);
+      else if (hits.matches) found.push(row);
+      this.assertOpen();
+    }
+    const threads = [...named, ...found];
+    return { threads: threads.slice(0, FOUND_THREADS), ...(threads.length > FOUND_THREADS ? { more: true } : {}), ...(unreadable ? { unreadable } : {}) };
+  }
+
+  /** Undefined for a thread this host does not have. */
+  async threadDialogue({ threadId, around }: Record<string, unknown>): Promise<ThreadDialogue | undefined> {
+    this.assertOpen();
+    if (!identifier(threadId) || around !== undefined && !identifier(around)) throw new CommandError("invalid_command", "Invalid thread or message ID");
+    const thread = this.catalog.find(threadId);
+    if (!thread || thread.deleted) return;
+    return { ...this.foundThread(thread), ...await this.catalog.readDialogue(thread, around) };
+  }
+
+  private foundThread({ id, name, projectId, role, archived, createdAt, lastActivityAt }: CatalogThread): FoundThread {
+    const title = this.lookup(id)?.name || name;
+    return { threadId: id, ...(title ? { name: title } : {}), ...(projectId ? { projectId } : {}), ...(role ? { role } : {}), ...(archived ? { archived: true } : {}), lastActivityAt: lastActivityAt ?? createdAt };
+  }
+
+  /** For a thread's own tools. All projects and hosts belong to the same user, so any thread may look at all of them. */
+  private async searchThreads(caller: OwnedThread, { query, project, host }: Record<string, unknown>) {
+    if (host !== undefined && typeof host !== "string") throw new CommandError("invalid_command", "Name one host");
+    const projects = await this.projects.readAll(), { root } = this.catalog, alias = localAlias(root);
+    const input = threadQuery({ query, projectId: project === undefined ? undefined : namedProject(projects, project).projectId });
+    const here = host === undefined || host === alias || host === this.hostId;
+    const [local, others] = await Promise.all([here ? this.findThreads(input, caller.id) : undefined, askHosts<FoundThreads>(root, "threads.find", input, caller.stopSignal, host)]);
+    if (!here && !others.length) throw new CommandError("resource_unavailable", `No host is named ${JSON.stringify(host)}`);
+    const answers = [...(local ? [{ host: alias, result: local }] : []), ...others];
+    const threads = answers.flatMap((answer) => "error" in answer ? [] : answer.result.threads.map(({ projectId, ...thread }) => ({ ...thread, host: answer.host, ...projectName(projects, projectId) })))
+      .sort((left, right) => Number(!!right.named) - Number(!!left.named) || Date.parse(right.lastActivityAt) - Date.parse(left.lastActivityAt));
+    const unreadable = answers.reduce((sum, answer) => sum + ("error" in answer ? 0 : answer.result.unreadable ?? 0), 0);
+    return { threads: threads.slice(0, FOUND_THREADS), more: threads.length > FOUND_THREADS || answers.some((answer) => "result" in answer && answer.result.more), unreadable,
+      failed: answers.flatMap((answer) => "error" in answer ? [{ host: answer.host, error: answer.error }] : []) };
+  }
+
+  private async findDialogue(caller: OwnedThread, { threadId, around }: Record<string, unknown>) {
+    const { root } = this.catalog, input = { threadId, ...(around === undefined || around === "latest" ? {} : { around }) };
+    const local = await this.threadDialogue(input);
+    const answers: HostAnswer<ThreadDialogue | null>[] = local ? [{ host: localAlias(root), result: local }] : await askHosts(root, "thread.dialogue", input, caller.stopSignal);
+    for (const answer of answers) if ("error" in answer && answer.refused) throw new CommandError("resource_unavailable", answer.error);
+    else if ("result" in answer && answer.result) {
+      const { projectId, ...thread } = answer.result;
+      return { ...thread, host: answer.host, ...projectName(await this.projects.readAll(), projectId) };
+    }
+    const failed = answers.flatMap((answer) => "error" in answer ? [`${answer.host}: ${answer.error}`] : []);
+    throw new CommandError("thread_unavailable", `No thread has this ID${failed.length ? ` on the hosts that answered. Not searched: ${failed.join("; ")}` : ""}`);
+  }
+
+  private async lookUpProject(caller: OwnedThread, { project: name, repo }: Record<string, unknown>) {
+    const projects = await this.projects.readAll();
+    if (name === undefined) {
+      if (repo !== undefined) throw new CommandError("invalid_command", "Name the project of the repository");
+      return { projects: projects.map(({ name, archived, repos }) => ({ name, ...(archived ? { archived } : {}), repos: repos.map(({ name }) => name) })) };
+    }
+    const project = namedProject(projects, name), { projectId, repos } = project;
+    if (repo !== undefined) {
+      if (typeof repo !== "string" || !repo.trim()) throw new CommandError("invalid_command", "Name one of the project's repositories");
+      const remote = namedRepository(repo, repos.map(({ url }) => url), Object.fromEntries(repos.map(({ name, url }) => [name.toLowerCase(), url])));
+      return { path: await this.projects.repositories.reference(projectId, remote) };
+    }
+    const { threads, more, failed } = await this.searchThreads(caller, { project: projectId });
+    return { name: project.name, ...(project.archived ? { archived: true } : {}), repos, instructions: project.instructions,
+      memories: project.memories, memoryDirectory: this.projects.memoryDirectory(projectId), threads, more, failed };
   }
 
   async readProject(projectId: unknown, memory: unknown): Promise<Project | { projectId: string; name: string; content: string }> {
@@ -625,6 +704,11 @@ export class HostOwner {
       if (!this.forwardProjectProposal) throw new CommandError("resource_unavailable", "Project proposals require a connection to the hub");
       return this.forwardProjectProposal(input, signal);
     }
+    if (call === "project_lookup") return this.lookUpProject(caller, params);
+    if (call === "thread_search") return this.searchThreads(caller, params);
+    // A coordinator first wants the state of its own threads, and their messages only when it asks for them.
+    if (call === "thread_read" && (params.around !== undefined || this.catalog.getMetadata(id).role !== "coordinator"
+      || !this.listThreads(id).some(({ threadId }) => threadId === params.threadId))) return this.findDialogue(caller, params);
     const projectId = this.coordinatorProject(id);
     switch (call) {
       case "thread_list": return this.listThreads(id);
@@ -4641,6 +4725,30 @@ function unconfirmedCommand(operation: string): string {
   if (operation === "prompt.submit") return "Couldn't confirm that your prompt was sent. Check thread before sending it again.";
   return `Couldn't confirm that "${COMMAND_LABELS[operation] ?? operation.replaceAll(".", " ")}" finished. Check thread before trying again.`;
 }
+
+function namedRepository(name: string, repos: string[], repoNames: Record<string, string>): string {
+  const plain = (remote: string) => remote.replace(/\/+$/, "").replace(/\.git$/, "").replaceAll(":", "/").toLowerCase();
+  const wanted = plain(name.trim());
+  const alias = name.trim().toLowerCase();
+  const matches = repos.includes(name) ? [name] : Object.hasOwn(repoNames, alias) ? [repoNames[alias]!] : repos.filter((repo) => `/${plain(repo)}`.endsWith(`/${wanted}`));
+  if (matches.length !== 1) {
+    throw new CommandError("resource_unavailable", `${matches.length ? "Several repositories match" : "No project repository matches"} ${JSON.stringify(name)}. Use one of: ${repos.join(", ") || "(the project has none)"}`);
+  }
+  return matches[0]!;
+}
+
+function namedProject(projects: Project[], name: unknown): Project {
+  const wanted = typeof name === "string" ? name.trim().toLowerCase() : "";
+  const project = projects.find(({ projectId, name }) => projectId === wanted || name.toLowerCase() === wanted);
+  if (!project) throw new CommandError("resource_unavailable", `No project is named ${JSON.stringify(name)}. Projects: ${projects.map(({ name }) => name).join(", ") || "(none)"}`);
+  return project;
+}
+
+/** Another host can already know a project that has not reached this one. */
+function projectName(projects: Project[], id?: string): { project?: string } {
+  return id === undefined ? {} : { project: projects.find(({ projectId }) => projectId === id)?.name ?? id };
+}
+
 function cleanupUnconfirmed(root: string): string {
   return `Couldn't confirm that everything in thread stopped. Some commands may still be running on ${hostname()}.\n`
     + `Thread is locked until you recover it. Check for leftover processes, then ${forcedRestart(root)}`;

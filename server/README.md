@@ -573,7 +573,7 @@ reports capabilities, host, service epoch, resolved application path and running
 service build. CLI status compares the selected service build; it never silently
 restarts a different running build.
 
-Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.pending`, `project.thread.interaction`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `threads`, `threads.subscribe`, `threads.find`, `thread.dialogue`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.pending`, `project.thread.interaction`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one thread attachment. `command` accepts the existing version-1 thread
@@ -827,7 +827,7 @@ the `project` section of the system prompt: name, instructions, repository names
 each memory with the directory to read the rest from. It is read from this host's copy each time, so edits and moves to
 another project apply from the next run. A subagent gets the section of its parent thread's project. If the project is missing or
 malformed, or cannot be read within 5 seconds, the section says so and the run continues; Stop also ends that wait. Pi records system prompt sections in the session file like all others;
-they are not conversation messages. Threads without a project get no section.
+they are not conversation messages. The section also names the other active projects. Threads without a project get only those names.
 
 A thread can read its project's memory directory in every access mode without a prompt, also when `access-mode.read-paths` is
 restricted. `edit` and `write` refuse every project's `memory/` and `coordinator/` in every mode. Sandboxed Bash cannot write there either: when
@@ -835,6 +835,16 @@ one of its writable paths contains `projects/`, all of `projects/` is read-only 
 project's directory, that directory is. Project workspaces are outside `projects/`, so this does not affect them. A `writePaths` request for
 a path that stays read-only is refused without asking the user. Bash without the sandbox, in full mode or after an unsandboxed
 approval, is not restricted.
+
+#### Thread lookups
+
+- `threads.find` `{query?,projectId?}` returns `{threads,more?,unreadable?}`: at most 20 of this host's threads, those that the query
+  names first, then the most recently used. A query names a thread by its ID, by a branch ending in that ID's last 8 characters, or by
+  words of its name. Otherwise a message has to contain all its words. `messages` holds excerpts of the last 3 matches, `matches` counts all.
+- `thread.dialogue` `{threadId,around?}` returns the thread and a page of at most 32 KiB around that message, or the end, with `earlier`
+  and `later`. It is `null` for a thread that this host does not have.
+
+Hosts that advertise both answer any enabled peer. The caller waits 5 seconds for a connection and 30 for the answer.
 
 #### Thread branches
 
@@ -952,7 +962,7 @@ very large checkout can fail; the asking thread is told.
 #### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_configure`, `thread_list`,
-`thread_read`, `thread_request`, `thread_stop`, `thread_cancel`, `project_merge`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
+`thread_read`, `thread_search`, `project_lookup`, `thread_request`, `thread_stop`, `thread_cancel`, `project_merge`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one

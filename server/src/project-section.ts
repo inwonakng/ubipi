@@ -50,8 +50,14 @@ type Viewer = {
 /** Inserted text stays on its line and cannot close the section. */
 const inline = (value: string): string => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replaceAll("<", "&lt;");
 
+/** So that a thread recognizes them when the user mentions one. */
+export function otherProjects(projects: Project[], own?: string): string {
+  const names = projects.flatMap(({ projectId, name, archived }) => projectId === own || archived ? [] : [inline(name)]);
+  return names.length ? `${own === undefined ? "The user's projects" : "The user's other projects"}, to look up with project_lookup when the user refers to one: ${names.join(", ")}` : "";
+}
+
 /** The project's part of the system prompt. The user's instructions are the only text kept exactly as written. */
-export function projectSection(project: Project, { thread: { role, origin, managed, check }, helper, hostId, hosts = [], board, memory }: Viewer): string {
+export function projectSection(project: Project, others: string, { thread: { role, origin, managed, check }, helper, hostId, hosts = [], board, memory }: Viewer): string {
   const coordinator = role === "coordinator";
   const repos = project.repos.map(({ name, url, description }) => `- ${name} (${inline(url)})${description ? ": " + inline(description) : ""}`);
   return [
@@ -67,6 +73,7 @@ export function projectSection(project: Project, { thread: { role, origin, manag
       : `When the details of one matter, read ${inline(memory)}/<name>.md. Only the coordinator changes them.`}
 ${project.memories.map(({ name, summary }) => `- ${name}: ${inline(summary)}`).join("\n") || "(none yet)"}`,
     ...(coordinator && project.memoryErrors ? [`Memory files that cannot be used; writing or deleting the memory repairs them:\n${project.memoryErrors.map((error) => `- ${inline(error)}`).join("\n")}`] : []),
+    ...(others ? [others] : []),
     `Project instructions from the user${!helper && !check ? ` (revision ${project.revision})` : ""}:\n${project.instructions.trim() || "(none)"}`,
   ].join("\n\n");
 }

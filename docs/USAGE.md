@@ -573,6 +573,20 @@ projects, using the last known project list. Starting a thread requires
 that host's local copy of the project. Opening coordinators and changing project definitions
 or instructions require the hub.
 
+### Refer to other projects and threads
+
+Mention another project by name, for example "the keybindings we have in dotfiles". Threads and
+coordinators know the names of your projects and can look them up, also from a thread without a project:
+
+- `project_lookup` shows a project's repositories, instructions, memories and latest threads. It can also
+  provide a checkout of a repository at the newest commit of its default branch.
+- `thread_search` searches the names and messages of your threads in every project and on every host,
+  including archived ones. Tool output is not searched. A published branch name finds its thread.
+- `thread_read` opens the conversation around a match, or the end of a thread when you paste its ID.
+
+Lookups only read, so they need no approval. A search names the hosts that were offline or need an update.
+Changes to another project still belong in one of its own threads.
+
 ### GitHub pull requests
 
 Ordinary threads deliver GitHub changes through a PR, including private project branches without upstreams.
