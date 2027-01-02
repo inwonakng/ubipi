@@ -181,7 +181,8 @@ project. The system prompt lists the names of the other active projects, also fo
   searched and returned. Subagents' threads, deleted threads and the calling thread are left out.
 - `thread_read` returns messages in the order they were written, and marks those on a branch that the thread left.
 - A repository lookup uses the other project's clone on this host. Its `reference` worktree is shared by
-  all threads and recreated when the default branch moves, so nothing may be kept there.
+  all threads. It is recreated when the default branch moves or a file in it was changed, so nothing may be kept there.
+- A project whose `tools` is a plain list has to name the three tools for its threads to get them.
 
 ## Coordinator
 

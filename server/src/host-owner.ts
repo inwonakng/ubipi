@@ -307,9 +307,14 @@ export class HostOwner {
     return place ? { place } : {};
   }
 
+  /** False for a coordinator that a former hub still holds: the project's own one continued on another host. */
+  private current({ role, projectId }: Pick<CatalogThread, "role" | "projectId">): boolean {
+    return !role || this.projectHub && this.projects.exists(projectId!);
+  }
+
   /** Owner-local display projection only; never subscribes to subagents or other hosts. */
   summaries(): HostSummaries {
-    const records = this.catalog.listSummaries().filter(row => !row.role || this.projectHub && this.projects.exists(row.projectId!));
+    const records = this.catalog.listSummaries().filter(row => this.current(row));
     const projects = this.projects.hub ? this.projects.summaries().map((project) => {
       const coordinator = records.find((record) => record.role === "coordinator" && record.projectId === project.id);
       return { ...project, ...(coordinator ? { coordinatorThreadId: coordinator.id } : {}), ...this.hub?.projectFields(project.id) };
@@ -370,7 +375,7 @@ export class HostOwner {
     const named: FoundThread[] = [], found: FoundThread[] = [];
     let unreadable = 0;
     for (const thread of this.catalog.conversations()) {
-      if (thread.id === exclude || projectId !== undefined && thread.projectId !== projectId) continue;
+      if (thread.id === exclude || !this.current(thread) || projectId !== undefined && thread.projectId !== projectId) continue;
       const row = this.foundThread(thread), name = row.name?.toLowerCase() ?? "";
       if (query === undefined) { found.push(row); continue; }
       if (namesThread(query, thread.id) || search.every((word) => name.includes(word))) row.named = true;
@@ -393,7 +398,7 @@ export class HostOwner {
     this.assertOpen();
     if (!identifier(threadId) || around !== undefined && !identifier(around)) throw new CommandError("invalid_command", "Invalid thread or message ID");
     const thread = this.catalog.find(threadId);
-    if (!thread || thread.deleted) return;
+    if (!thread || thread.deleted || !this.current(thread)) return;
     return { ...this.foundThread(thread), ...await this.catalog.readDialogue(thread, around) };
   }
 

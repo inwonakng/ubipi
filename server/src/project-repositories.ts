@@ -130,14 +130,16 @@ export class ProjectRepositories {
     return this.serial(projectId, remote, async (path) => {
       const { root, fresh } = await this.clone(path, remote), commit = await this.latest(root, fresh), tree = join(path, "reference");
       if (await directory(tree)) {
-        const current = await exists(join(tree, ".git")) && await exists(join(gitDirectories(tree).own, "index"))
-          && (await gitAsync(["rev-parse", "HEAD"], { root: tree })).stdout.toString().trim();
-        if (current === commit) return tree;
-        if (await exists(join(tree, ".git"))) await removeWorktreeAsync(root, tree, options);
-        else await rm(tree, { recursive: true });
+        if (await exists(join(tree, ".git")) && await exists(join(gitDirectories(tree).own, "index"))) {
+          const head = await gitAsync(["rev-parse", "HEAD"], { root: tree });
+          const changes = await gitAsync(["--no-optional-locks", ...HOOKS_OFF, "status", "--porcelain"], { root: tree }, options);
+          if (!head.status && head.stdout.toString().trim() === commit && !changes.status && !changes.stdout.length) return tree;
+        }
+        await rm(tree, { recursive: true });
       }
       await mkdir(tree, { mode: 0o700 });
-      const added = await gitAsync(["worktree", "add", "--no-checkout", "--detach", "--force", tree, commit], { root, may: ["store", "worktrees"], writes: [tree] }, options);
+      // Git still knows the directory removed above, and keeps it locked if adding it was interrupted. Only a second --force replaces that.
+      const added = await gitAsync(["worktree", "add", "--no-checkout", "--detach", "--force", "--force", tree, commit], { root, may: ["store", "worktrees"], writes: [tree] }, options);
       if (added.status) throw unavailable("Could not create the reference checkout");
       await this.writeFiles(tree);
       return tree;

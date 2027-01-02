@@ -49,7 +49,7 @@ export function registerLookupTools(pi: ExtensionAPI, coordinator: boolean): voi
     }),
     async execute(_id, params, signal, _update, ctx) {
       const result = await request<Projects | { path: string } | Project>(ctx, "project_lookup", params, undefined, signal);
-      if ("path" in result) return text(`${result.path}\nThis checkout is shared and replaced when the default branch moves. Do not change it.`);
+      if ("path" in result) return text(`${result.path}\nThis checkout is shared and replaced when the default branch moves. Do not change it or open a workspace on it.`);
       if ("projects" in result) return text(result.projects.map(({ name, archived, repos }) => `${name}${archived ? " (archived)" : ""}: ${repos.join(", ") || "no repositories"}`).join("\n") || "There are no projects.");
       const { name, archived, repos, instructions, memories, memoryDirectory, threads, more, failed } = result;
       return text([

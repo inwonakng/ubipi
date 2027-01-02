@@ -256,6 +256,18 @@ function dialogueMessage(entry: Record<string, unknown>): DialogueMessage | unde
   return text ? { id: entry.id, role: message.role, time: String(entry.timestamp), text } : undefined;
 }
 
+/** Unlike `readLines`, which also splits at U+2028 and U+2029. JSON leaves both unescaped in text. */
+async function* jsonLines(file: FileHandle): AsyncGenerator<string> {
+  let rest = "";
+  for await (const chunk of file.createReadStream({ encoding: "utf8", autoClose: false }) as AsyncIterable<string>) {
+    const lines = chunk.split("\n");
+    lines[0] = rest + lines[0];
+    rest = lines.pop()!;
+    yield* lines;
+  }
+  if (rest) yield rest;
+}
+
 const DIALOGUE_HITS = 3;
 
 /** The messages that contain all words, in any branch of the thread. Excerpts of the latest ones are returned. */
@@ -264,7 +276,7 @@ export async function searchDialogue(root: string, thread: CatalogThread, words:
   try {
     const messages: DialogueMessage[] = [], longest = words.reduce((left, right) => right.length > left.length ? right : left);
     let matches = 0;
-    for await (const line of file.readLines({ autoClose: false })) {
+    for await (const line of jsonLines(file)) {
       // Most of a file is tool output and other records, which are not worth parsing.
       if (/^\{"type":"(?!message"|custom_message")/.test(line) || line.slice(0, 400).includes('"role":"toolResult"')) continue;
       let entry: unknown;
@@ -293,7 +305,7 @@ export async function readDialogue(root: string, thread: CatalogThread, around?:
   const parents = new Map<string, unknown>(), dialogue: DialogueMessage[] = [];
   let current: unknown;
   try {
-    for await (const line of file.readLines({ autoClose: false })) {
+    for await (const line of jsonLines(file)) {
       let entry: unknown;
       try { entry = JSON.parse(line); } catch { continue; }
       if (!object(entry) || entry.type === "session" || typeof entry.id !== "string") continue;

@@ -584,7 +584,7 @@ coordinators know the names of your projects and can look them up, also from a t
   including archived ones. Tool output is not searched. A published branch name finds its thread.
 - `thread_read` opens the conversation around a match, or the end of a thread when you paste its ID.
 
-Lookups only read, so they need no approval. A search names the hosts that were offline or need an update.
+Lookups only read, so they need no approval. If a project's `tools` is a plain list, add the three names to it. A search names the hosts that were offline or need an update.
 Changes to another project still belong in one of its own threads.
 
 ### GitHub pull requests

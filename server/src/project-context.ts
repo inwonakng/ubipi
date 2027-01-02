@@ -45,7 +45,8 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
       return { canPublish, ...(section ? { section } : {}) };
     }
     const memory = projects.memoryDirectory(projectId);
-    const [project, all] = await Promise.race([late, Promise.all([projects.read(projectId), projects.readAll()])]);
+    const project = await Promise.race([late, projects.read(projectId)]);
+    const all = await Promise.race([late, projects.readAll()]).catch(() => []); // Their names are only a convenience.
     return { canPublish, ...(caller.role === "coordinator" && { coordinatorMerge: project.merge }), hasRepos: canPublish && project.repos.length > 0, memory, section: projectSection(project, otherProjects(all, projectId), { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
   } catch (error) {
     if (!projectId) return { canPublish };
